@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, ArrowDownLeft, ArrowUpRight, BadgeCheck, Bell, CalendarDays, Check,
   CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp,
-  Clock3, Download, FileSpreadsheet, FileText, Filter, Home, Info, KeyRound, LayoutDashboard,
+  Clock3, Download, FileSpreadsheet, FileText, Filter, Home, KeyRound, LayoutDashboard,
   LogOut, Menu, MessageCircle, MoreHorizontal, Pencil, Plus, Save, Search, Settings2, ShieldCheck,
   Paperclip, Trash2, UserRound, UsersRound, WalletCards, X,
 } from 'lucide-react';
@@ -11,6 +11,8 @@ import DeleteConfirmation from './DeleteConfirmation.jsx';
 import { getApiUrl } from './apiUrl.js';
 import { buildMaintenanceWhatsAppMessage } from './maintenanceWhatsAppMessage.js';
 import { buildPhaseMaintenanceOverview, getCurrentFinancialQuarter, isMaintenanceNotApplicable, isMovedInOwner } from './phaseMaintenanceOverview.js';
+import { downloadMaintenanceChartImage, downloadPendingOwnersImage } from './chartImageExport.js';
+import { downloadReceiptPdf, shareReceiptViaWhatsApp } from './receiptPdf.js';
 import EvidenceUploader, { EvidenceCount } from './EvidenceUploader.jsx';
 import { formatAuditDateTime, sortByLatestActivity } from '../shared/audit.js';
 import { EVIDENCE_MODULES, EVIDENCE_TYPES } from '../shared/evidenceModules.js';
@@ -1323,7 +1325,7 @@ function TreasuryApp({ role, user, onSignOut }) {
           {page === 'income' && canAccessAdminWorkspace && !isMyAccountWorkspace && <IncomePage role={role} selectedFinancialYear={selectedFinancialYear} setSelectedFinancialYear={setSelectedFinancialYear} />}
           {page === 'expenses' && canAccessAdminWorkspace && !isMyAccountWorkspace && <ExpensesPage initialFilter={navigationView === 'All' ? 'All requests' : navigationView} expenses={filteredExpenses} query={query} setQuery={setQuery} selectedFinancialYear={selectedFinancialYear} setSelectedFinancialYear={setSelectedFinancialYear} onNew={() => openExpenseEditor()} onSelect={setSelectedExpense} canDelete={role === 'admin'} showAudit={canAccessAdminWorkspace} onDelete={deleteExpense} />}
           {page === 'payments' && canAccessAdminWorkspace && !isMyAccountWorkspace && <OwnersMaintenancePage initialStatusFilter="All" payments={movedInMaintenance.filter((item) => recordMatchesFinancialYear(item, selectedFinancialYear))} owners={movedInOwners} selectedFinancialYear={selectedFinancialYear} setSelectedFinancialYear={setSelectedFinancialYear} onUpdateStatus={updateMaintenanceStatus} onEditPayment={openMaintenanceEditor} onDelete={deleteMaintenance} busy={busy} currentOwnerId={user.id} readOnly={isExecutiveMember} />}
-          {page === 'my-maintenance' && isMyAccountWorkspace && <MyMaintenancePage initialView={navigationView} payments={myMaintenancePayments.filter((item) => movedInOwnerIds.has(String(item.ownerId)) && String(item.ownerId) === String(user.id))} loading={myMaintenanceLoading} onEditPayment={openMaintenanceEditor} tourPaymentId={pendingPaymentTourPaymentId} />}
+          {page === 'my-maintenance' && isMyAccountWorkspace && <MyMaintenancePage initialView={navigationView} payments={myMaintenancePayments.filter((item) => movedInOwnerIds.has(String(item.ownerId)) && String(item.ownerId) === String(user.id))} owner={myProfile} loading={myMaintenanceLoading} onEditPayment={openMaintenanceEditor} tourPaymentId={pendingPaymentTourPaymentId} />}
           {page === 'owners-maintenance' && canAccessAdminWorkspace && !isMyAccountWorkspace && <OwnersMaintenancePage initialStatusFilter={navigationView} payments={movedInMaintenance.filter((item) => recordMatchesFinancialYear(item, selectedFinancialYear))} owners={movedInOwners} selectedFinancialYear={selectedFinancialYear} setSelectedFinancialYear={setSelectedFinancialYear} onUpdateStatus={updateMaintenanceStatus} onEditPayment={openMaintenanceEditor} onDelete={deleteMaintenance} busy={busy} currentOwnerId={user.id} readOnly={isExecutiveMember} />}
 
           {page === 'quarterly' && canAccessAdminWorkspace && !isMyAccountWorkspace && <QuarterlyManagementPage owners={movedInOwners} financialYears={data.financialYears || []} selectedFinancialYear={selectedFinancialYear} setSelectedFinancialYear={setSelectedFinancialYear} onSave={saveFinancialYear} onGenerate={generateQuarterlyMaintenanceBulk} busy={busy} readOnly={isExecutiveMember} />}
@@ -1690,8 +1692,11 @@ function BankBalancePage({ bankBalance, loading, loadError, onSave, readOnly = f
 
 function Dashboard({ data, bankBalance, bankBalanceLoading, bankBalanceError, selectedFinancialYear, setSelectedFinancialYear, role }) {
   const canViewAdminData = hasAdminWorkspaceAccess(role);
-  const [details, setDetails] = useState(null);
   const [summaryQuarter, setSummaryQuarter] = useState(getCurrentFinancialQuarter);
+  const [chartExporting, setChartExporting] = useState(false);
+  const [chartExportError, setChartExportError] = useState('');
+  const [pendingOwnersExporting, setPendingOwnersExporting] = useState(false);
+  const [pendingOwnersExportError, setPendingOwnersExportError] = useState('');
   const overviewData = data.overview || data;
   const maintenance = overviewData.maintenance || data.maintenance || [];
   const financialSummary = data.financialSummary || {};
@@ -1711,8 +1716,40 @@ function Dashboard({ data, bankBalance, bankBalanceLoading, bankBalanceError, se
   const totalCollectedAmount = overview.quarters.reduce((total, quarter) => total + quarter.collectedAmount, 0);
   const maxQuarterCollected = Math.max(1, ...overview.quarters.map((quarter) => quarter.collectedAmount));
 
-  function showOwners(quarter, phase, status, owners) {
-    setDetails({ quarter, phase, status, owners });
+  async function downloadCollectedChart() {
+    setChartExporting(true);
+    setChartExportError('');
+    try {
+      await downloadMaintenanceChartImage({
+        quarters: overview.quarters,
+        financialYear: selectedFinancialYear,
+        totalCollectedAmount,
+        formatAmount: money,
+        fileName: `maintenance-collected-${selectedFinancialYear}.png`,
+      });
+    } catch (error) {
+      setChartExportError(error instanceof Error ? error.message : 'The chart image could not be downloaded.');
+    } finally {
+      setChartExporting(false);
+    }
+  }
+
+  async function downloadPendingOwnersTable() {
+    const quarter = overview.quarters.find((item) => item.quarter === summaryQuarter);
+    if (!quarter) return;
+    setPendingOwnersExporting(true);
+    setPendingOwnersExportError('');
+    try {
+      await downloadPendingOwnersImage({
+        quarter,
+        financialYear: selectedFinancialYear,
+        fileName: `pending-maintenance-payment-owners-${summaryQuarter}-${selectedFinancialYear}.png`,
+      });
+    } catch (error) {
+      setPendingOwnersExportError(error instanceof Error ? error.message : 'The pending owners image could not be downloaded.');
+    } finally {
+      setPendingOwnersExporting(false);
+    }
   }
 
   return <>
@@ -1744,8 +1781,14 @@ function Dashboard({ data, bankBalance, bankBalanceLoading, bankBalanceError, se
     <section className="panel overall-collected-chart-panel" aria-labelledby="overall-collected-chart-heading">
       <div className="panel-heading overall-collected-chart-heading">
         <div><h2 id="overall-collected-chart-heading">Maintenance collected by quarter and phase</h2><p>Approved, confirmed, or paid amounts for FY {selectedFinancialYear}.</p></div>
-        <div className="overall-collected-total"><span>Overall collected</span><strong>{money(totalCollectedAmount)}</strong></div>
+        <div className="overall-collected-actions">
+          <div className="overall-collected-total"><span>Overall collected</span><strong>{money(totalCollectedAmount)}</strong></div>
+          <button type="button" className="button button-quiet chart-download-button" onClick={downloadCollectedChart} disabled={chartExporting}>
+            <Download size={15} />{chartExporting ? 'Preparing…' : 'Download chart'}
+          </button>
+        </div>
       </div>
+      {chartExportError && <p className="chart-export-error" role="alert">{chartExportError}</p>}
       <div className="overall-collected-legend" aria-label="Phase legend">
         {overview.phaseCounts.map(({ phase }) => <span key={phase}><i className={`collected-phase-${phase.slice(-1)}`} />{phase}</span>)}
       </div>
@@ -1767,57 +1810,36 @@ function Dashboard({ data, bankBalance, bankBalanceLoading, bankBalanceError, se
     </section>
     <section className="overall-quarter-section" aria-labelledby="quarterly-summary-heading">
       <div className="overall-quarter-section-heading">
-        <div><h2 id="quarterly-summary-heading">Quarterly maintenance summary</h2><p>Overall totals and phase breakdowns for the selected quarter.</p></div>
+        <div><h2 id="quarterly-summary-heading">Quarterly Pending Maintenance Payment Owners Dashboard</h2><p>Pending and partially paid owners with an outstanding balance for the selected quarter.</p></div>
         <div className="overall-quarter-controls">
-          <label className="financial-year-control"><span>Quarter</span><select className="select-compact" aria-label="Filter quarterly maintenance summary by quarter" value={summaryQuarter} onChange={(event) => setSummaryQuarter(event.target.value)}>{QUARTERS.map((quarter) => <option key={quarter} value={quarter}>{quarter}</option>)}</select></label>
+          <label className="financial-year-control"><span>Quarter</span><select className="select-compact" aria-label="Filter quarterly pending maintenance owners by quarter" value={summaryQuarter} onChange={(event) => setSummaryQuarter(event.target.value)}>{QUARTERS.map((quarter) => <option key={quarter} value={quarter}>{quarter}</option>)}</select></label>
           <span>FY {selectedFinancialYear}</span>
+          <button type="button" className="button button-quiet chart-download-button" onClick={downloadPendingOwnersTable} disabled={pendingOwnersExporting}>
+            <Download size={15} />{pendingOwnersExporting ? 'Preparing…' : 'Download table'}
+          </button>
         </div>
       </div>
-      <div className="overall-quarter-grid">
+      {pendingOwnersExportError && <p className="chart-export-error" role="alert">{pendingOwnersExportError}</p>}
+      <div className="pending-owner-dashboard">
         {overview.quarters.filter((quarter) => quarter.quarter === summaryQuarter).map((quarter) => {
-          const rows = [{ phase: 'Overall', ...quarter }, ...quarter.phases];
-          return <article className="panel overall-quarter-card" key={quarter.quarter}>
-            <header className="overall-quarter-heading">
-              <div className="overall-quarter-heading-content">
-                <div className="overall-quarter-title-row">
-                  <h3>{quarter.quarter}</h3>
-                  {quarter.quarter === 'Q1' && <p className="quarterly-residency-note"><Info size={15} aria-hidden="true" /><span>Pending owners may include residents who moved in after Q1, during Q2 or Q3.</span></p>}
-                  {quarter.quarter === 'Q2' && <p className="quarterly-residency-note"><Info size={15} aria-hidden="true" /><span>Pending owners may include residents who moved in after Q2, during Q3.</span></p>}
-                </div>
-                <span>{quarter.range}</span>
-              </div>
-              {quarter.isUpcoming && <span className="overall-upcoming-badge">Upcoming</span>}
-            </header>
-            <div className="overall-quarter-table-scroll">
-              <table className="overall-quarter-table">
-                <thead><tr><th>Phase</th><th>Eligible</th><th>Paid</th><th>Pending</th><th>Awaiting approval</th><th>Upcoming</th><th>Expected</th><th>Collected</th><th>Outstanding</th><th>Collection</th></tr></thead>
-                <tbody>{rows.map((row) => <tr key={row.phase} className={row.phase === 'Overall' ? 'overall-total-row' : ''}>
-                  <th scope="row">{row.phase}</th>
-                  <td>{row.eligibleOwnerCount}</td>
-                  <td><button type="button" className="overall-status-count overall-paid-count" aria-label={`Show ${row.paidOwners.length} paid owners for ${quarter.quarter}, ${row.phase}`} onClick={() => showOwners(quarter.quarter, row.phase, 'Paid', row.paidOwners)}>{row.paidOwners.length}</button></td>
-                  <td><button type="button" className="overall-status-count overall-pending-count" aria-label={`Show ${row.pendingOwners.length} pending owners for ${quarter.quarter}, ${row.phase}`} onClick={() => showOwners(quarter.quarter, row.phase, 'Pending', row.pendingOwners)}>{row.pendingOwners.length}</button></td>
-                  <td><span className="overall-awaiting-count">{row.awaitingApprovalOwners.length}</span></td>
-                  <td><span className="overall-upcoming-count">{row.upcomingOwners.length}</span></td>
-                  <td>{money(row.expectedAmount)}</td>
-                  <td>{money(row.collectedAmount)}</td>
-                  <td>{money(row.pendingAmount)}</td>
-                  <td><div className="overall-collection-cell"><span>{Math.round(row.collectionPercent)}%</span><div className="overall-collection-track" role="progressbar" aria-label={`${quarter.quarter} ${row.phase} collection`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(row.collectionPercent)}><i style={{ width: `${row.collectionPercent}%` }} /></div></div></td>
-                </tr>)}</tbody>
-              </table>
+          return <div className="pending-owner-quarter" key={quarter.quarter}>
+            <div className="pending-owner-quarter-heading">
+              <div><h3>{quarter.quarter}</h3><span>{quarter.range}</span></div>
+              <strong>{quarter.pendingOwners.length} pending owner{quarter.pendingOwners.length === 1 ? '' : 's'}</strong>
             </div>
-          </article>;
+            {quarter.pendingOwners.length === 0
+              ? <div className="pending-owner-empty">No Pending Payment Owners</div>
+              : <div className="pending-owner-phase-grid">{quarter.phases.map((phase) => <article className={`panel pending-owner-phase pending-owner-phase-${phase.phase.slice(-1)}`} key={phase.phase}>
+                <header><div><h4>{phase.phase}</h4><span>{phase.pendingOwners.length} pending owner{phase.pendingOwners.length === 1 ? '' : 's'}</span></div></header>
+                <div className="pending-owner-table-scroll"><table className="pending-owner-table"><thead><tr><th>#</th><th>Owner Name</th><th>Plot Number</th></tr></thead>
+                  <tbody>{phase.pendingOwners.map(({ owner }, index) => <tr key={owner.id}><td>{index + 1}</td><td>{owner.name}</td><td>{owner.plotNumber}</td></tr>)}</tbody>
+                </table></div>
+                {phase.pendingOwners.length === 0 && <div className="pending-owner-phase-empty">No Pending Payment Owners</div>}
+              </article>)}</div>}
+          </div>;
         })}
       </div>
     </section>
-    {details && <div className="overall-owner-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setDetails(null); }}>
-      <section className="overall-owner-dialog" role="dialog" aria-modal="true" aria-labelledby="overall-owner-dialog-heading">
-        <header><div><h2 id="overall-owner-dialog-heading">{details.quarter} · {details.phase} · {details.status} owners</h2><p>{details.owners.length} owner{details.owners.length === 1 ? '' : 's'} in FY {selectedFinancialYear}</p></div><button type="button" className="icon-button" aria-label="Close owner details" onClick={() => setDetails(null)}><X size={18} /></button></header>
-        <div className="overall-owner-dialog-table-scroll"><table className="overall-owner-dialog-table"><thead><tr><th>Owner name</th><th>Plot number</th><th>Phase</th>{hasAdminWorkspaceAccess(role) && <th>Mobile number</th>}<th>Payment status</th></tr></thead>
-          <tbody>{details.owners.map(({ owner, status }) => <tr key={owner.id}><td>{owner.name}</td><td>{owner.plotNumber}</td><td>{owner.phase}</td>{hasAdminWorkspaceAccess(role) && <td>{owner.phone || owner.mobileNumber || owner.mobile || '—'}</td>}<td><span className={`overall-payment-status status-${status.toLowerCase().replace(/\s+/g, '-')}`}>{status}</span></td></tr>)}</tbody></table>
-          {!details.owners.length && <div className="overall-empty-details">No owners in this category.</div>}
-        </div>
-      </section>
-    </div>}
   </>;
 }
 
@@ -2350,7 +2372,7 @@ function GuidedTour({ step, steps, onStep, onClose, onFinish, paymentId, mobileN
   </>;
 }
 
-function MyMaintenancePage({ payments, loading, onEditPayment, tourPaymentId = '', initialView = 'All' }) {
+function MyMaintenancePage({ payments, owner, loading, onEditPayment, tourPaymentId = '', initialView = 'All' }) {
   const currentFinancialYear = financialYear();
   const [financialYearFilter, setFinancialYearFilter] = useState(currentFinancialYear);
   const [quarterFilter, setQuarterFilter] = useState('All quarters');
@@ -2378,6 +2400,60 @@ function MyMaintenancePage({ payments, loading, onEditPayment, tourPaymentId = '
   const paid = visible.reduce((sum, payment) => sum + maintenancePaidAmount(payment), 0);
   const pending = Math.max(0, total - paid);
   const pageTitle = receiptsOnly ? 'My Receipts' : initialView === 'Pending' ? 'Submit Payment' : initialView === 'Paid' ? 'Payment History' : 'My Maintenance';
+  const [receiptActionError, setReceiptActionError] = useState('');
+  const [receiptActionBusy, setReceiptActionBusy] = useState('');
+  const [evidenceUploadDates, setEvidenceUploadDates] = useState({});
+
+  useEffect(() => {
+    if (!receiptsOnly) return undefined;
+    let active = true;
+    const session = readSession();
+    const token = session?.access_token || '';
+    if (!token) {
+      setReceiptActionError('Your session has expired. Sign in again.');
+      return undefined;
+    }
+    Promise.all(payments.map(async (payment) => {
+      const response = await fetch(`${API_URL}/evidence/module/${encodeURIComponent(EVIDENCE_MODULES.MAINTENANCE)}/${encodeURIComponent(payment.id)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Evidence upload date could not be loaded.');
+      const paymentEvidence = (result.evidence || [])
+        .filter((item) => item.evidenceType === EVIDENCE_TYPES.PAYMENT)
+        .sort((left, right) => String(right.createdDate || '').localeCompare(String(left.createdDate || '')));
+      return [payment.id, paymentEvidence[0]?.createdDate || ''];
+    })).then((entries) => {
+      if (active) setEvidenceUploadDates(Object.fromEntries(entries));
+    }).catch((error) => {
+      if (active) setReceiptActionError(error instanceof Error ? error.message : 'Evidence upload date could not be loaded.');
+    });
+    return () => { active = false; };
+  }, [payments, receiptsOnly]);
+
+  function downloadReceipt(payment) {
+    setReceiptActionError('');
+    setReceiptActionBusy(payment.id);
+    try {
+      downloadReceiptPdf({ payment, owner, evidenceUploadDate: evidenceUploadDates[payment.id] });
+    } catch (error) {
+      setReceiptActionError(error instanceof Error ? error.message : 'The receipt PDF could not be downloaded.');
+    } finally {
+      setReceiptActionBusy('');
+    }
+  }
+
+  async function shareReceipt(payment) {
+    setReceiptActionError('');
+    setReceiptActionBusy(payment.id);
+    try {
+      await shareReceiptViaWhatsApp({ payment, owner, evidenceUploadDate: evidenceUploadDates[payment.id] });
+    } catch (error) {
+      setReceiptActionError(error instanceof Error ? error.message : 'The receipt could not be shared through WhatsApp.');
+    } finally {
+      setReceiptActionBusy('');
+    }
+  }
 
   return <>
     <PageHeading eyebrow="PERSONAL PAYMENTS" title={pageTitle} description="View only your own quarterly maintenance payment records." />
@@ -2388,7 +2464,7 @@ function MyMaintenancePage({ payments, loading, onEditPayment, tourPaymentId = '
       <select className="select-compact" aria-label="Filter by payment status" value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setReceiptsOnly(false); }}>{['All', 'Pending', 'Pending Approval', 'Rejected', 'Paid', 'Approved', 'NA'].map((item) => <option key={item}>{item}</option>)}</select>
     </ListToolbar>
     <div className="panel listing-panel"><div className="table-wrap"><table className="data-table">
-      <thead><tr><th>FINANCIAL YEAR</th><th>QUARTER</th><th>MAINTENANCE</th><th>PAID</th><th>BALANCE</th>{receiptsOnly && <th>RECEIPTS</th>}<th>STATUS</th><th>PAYMENT DATE</th></tr></thead>
+      <thead><tr><th>FINANCIAL YEAR</th><th>QUARTER</th><th>MAINTENANCE</th><th>PAID</th><th>BALANCE</th>{receiptsOnly && <th>RECEIPT ACTIONS</th>}<th>STATUS</th><th>PAYMENT DATE</th></tr></thead>
       <tbody>{visible.map((payment) => {
         const editable = Boolean(onEditPayment) && ['Pending', 'Rejected'].includes(payment.status);
         const openPayment = () => { if (editable) onEditPayment(payment); };
@@ -2403,12 +2479,16 @@ function MyMaintenancePage({ payments, loading, onEditPayment, tourPaymentId = '
           <td className="amount-cell">{money(payment.paymentAmount ?? payment.amount)}</td>
           <td className="amount-cell">{money(isMaintenanceCollected(payment) ? payment.paidAmount ?? payment.paymentAmount ?? payment.amount : 0)}</td>
           <td className="amount-cell">{money(maintenanceBalance(payment))}</td>
-          {receiptsOnly && <td><EvidenceCount moduleName={EVIDENCE_MODULES.MAINTENANCE} referenceId={payment.id} /></td>}
+          {receiptsOnly && <td><div className="receipt-actions">
+            <button type="button" className="icon-button receipt-download" title="Download Receipt" aria-label={`Download receipt for ${payment.quarter}`} disabled={receiptActionBusy === payment.id} onClick={(event) => { event.stopPropagation(); downloadReceipt(payment); }}><Download size={17} /></button>
+            <button type="button" className="icon-button receipt-whatsapp" title="Share via WhatsApp" aria-label={`Share receipt for ${payment.quarter} via WhatsApp`} disabled={receiptActionBusy === payment.id} onClick={(event) => { event.stopPropagation(); shareReceipt(payment); }}><MessageCircle size={17} /></button>
+          </div></td>}
           <td data-tour-target={String(payment.id) === String(tourPaymentId) ? 'payment-status' : undefined} data-tour-payment-id={String(payment.id) === String(tourPaymentId) ? payment.id : undefined}><StatusPill status={payment.status} /></td>
           <td>{shortDate(payment.paymentDate)}</td>
         </tr>;
       })}</tbody>
     </table>{visible.length === 0 && <EmptyState text={loading ? 'Loading your maintenance records...' : 'No maintenance records match these filters.'} />}</div></div>
+    {receiptActionError && <div className="receipt-action-error" role="alert">{receiptActionError}</div>}
   </>;
 }
 

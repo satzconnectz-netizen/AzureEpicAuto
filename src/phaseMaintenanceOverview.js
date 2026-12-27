@@ -28,6 +28,10 @@ function isAwaitingApproval(record) {
   return String(record?.status || '').trim().toLowerCase() === 'pending approval';
 }
 
+function isPartiallyPaid(record) {
+  return String(record?.status || '').trim().toLowerCase() === 'partially paid';
+}
+
 function recordPriority(record) {
   if (isCollected(record)) return 3;
   if (isAwaitingApproval(record)) return 2;
@@ -73,8 +77,14 @@ function summarizeOwners(owners, quarter, upcoming, quarterlyAmount) {
     const status = notApplicable ? 'NA'
       : isCollected(record) ? 'Paid'
       : isAwaitingApproval(record) ? 'Pending Approval'
-        : upcoming ? 'Upcoming' : 'Pending';
-    const pendingAmount = status === 'Upcoming' ? 0 : Math.max(0, expectedAmount - collectedAmount);
+        : upcoming ? 'Upcoming'
+          : isPartiallyPaid(record) ? 'Partially Paid' : 'Pending';
+    const outstandingBalanceValue = record?.outstandingBalance;
+    const hasOutstandingBalance = outstandingBalanceValue != null && String(outstandingBalanceValue).trim() !== '';
+    const outstandingBalance = Number(outstandingBalanceValue);
+    const pendingAmount = status === 'Upcoming' ? 0
+      : hasOutstandingBalance && Number.isFinite(outstandingBalance) ? Math.max(0, outstandingBalance)
+        : Math.max(0, expectedAmount - collectedAmount);
     return { owner: owner.owner, quarter, status, expectedAmount, collectedAmount, pendingAmount };
   });
   const expectedAmount = ownerRows.reduce((total, item) => total + item.expectedAmount, 0);
@@ -84,7 +94,8 @@ function summarizeOwners(owners, quarter, upcoming, quarterlyAmount) {
     isUpcoming: upcoming,
     eligibleOwnerCount: ownerRows.filter((item) => item.status !== 'NA').length,
     paidOwners: ownerRows.filter((item) => item.status === 'Paid'),
-    pendingOwners: ownerRows.filter((item) => item.status === 'Pending'),
+    pendingOwners: ownerRows.filter((item) =>
+      ['Pending', 'Partially Paid'].includes(item.status) && item.pendingAmount > 0),
     awaitingApprovalOwners: ownerRows.filter((item) => item.status === 'Pending Approval'),
     upcomingOwners: ownerRows.filter((item) => item.status === 'Upcoming'),
     expectedAmount,

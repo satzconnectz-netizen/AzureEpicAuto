@@ -105,6 +105,25 @@ test('treats confirmed payments as collected', () => {
   assert.equal(overview.quarters[0].collectedAmount, 1500);
 });
 
+test('includes only partially paid owners with an outstanding balance', () => {
+  const overview = buildPhaseMaintenanceOverview({
+    owners: [
+      movedInOwner('OWN-1', 'Owner One', 'Phase 1', 'A-1'),
+      movedInOwner('OWN-2', 'Owner Two', 'Phase 2', 'B-2'),
+    ],
+    maintenance: [
+      { ownerId: 'OWN-1', quarter: 'Q1', status: 'Partially Paid', paymentAmount: 1500 },
+      { ownerId: 'OWN-2', quarter: 'Q1', status: 'Partially Paid', paymentAmount: 1500, outstandingBalance: 0 },
+    ],
+    financialYear: '2026-27',
+    today: new Date(2026, 10, 30),
+  });
+
+  assert.equal(overview.quarters[0].pendingOwners.length, 1);
+  assert.equal(overview.quarters[0].pendingOwners[0].owner.id, 'OWN-1');
+  assert.equal(overview.quarters[0].pendingOwners[0].status, 'Partially Paid');
+});
+
 test('excludes NA maintenance records from phase outstanding and owner counts', () => {
   const overview = buildPhaseMaintenanceOverview({
     owners: [
