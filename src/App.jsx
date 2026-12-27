@@ -1304,6 +1304,7 @@ function TreasuryApp({ role, user, onSignOut }) {
           <span className="workspace-label"><strong>{workspaceName}</strong><span>{role === 'owner' ? 'Personal workspace' : 'Workspace'}</span></span>
         </div>}
         <div className="nav-caption">{workspaceName.toUpperCase()}</div>
+        
         <nav className="primary-nav" data-tour-target={isMyAccountWorkspace ? 'account-nav' : 'admin-nav'} aria-label="Main navigation">
           {!isMyAccountWorkspace && renderNavItem(DASHBOARD_NAV_ITEM)}
           {!isMyAccountWorkspace && ADMIN_NAV_GROUPS.map((group) => {
