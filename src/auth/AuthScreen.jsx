@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, CheckCircle2, Eye, EyeOff, LockKeyhole, ShieldCheck, Smartphone } from 'lucide-react';
 import { getApiUrl } from '../apiUrl.js';
+import { runWithGlobalLoading } from '../globalLoading.js';
 import './auth.css';
 
 const API_URL = getApiUrl(window.location.hostname, import.meta.env.VITE_API_URL);
@@ -31,11 +32,11 @@ export default function AuthScreen({ onAuthenticated, setupError = '', initialEr
     setBusy(true);
     setMessage('');
     try {
-      const response = await fetch(`${API_URL}/auth/signin`, {
+      const response = await runWithGlobalLoading(() => fetch(`${API_URL}/auth/signin`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mobileNumber: mobileNumber.trim(), password }),
-      });
+      }));
       const responseText = await response.text();
       let result = {};
       try {
@@ -96,7 +97,7 @@ export default function AuthScreen({ onAuthenticated, setupError = '', initialEr
       {recovering && <div className="auth-recovery-backdrop"><section className="auth-recovery" role="dialog" aria-modal="true" aria-label="Password recovery"><button type="button" className="auth-recovery-close" aria-label="Close password recovery" onClick={() => setRecovering(false)}>×</button><h3>Password recovery</h3><p>Enter your registered mobile number. Password resets are handled by the administrator.</p><label className="auth-label">Mobile number<span className="auth-input-wrap"><Smartphone size={17} /><input type="tel" inputMode="tel" value={mobileNumber} onChange={(event) => setMobileNumber(event.target.value)} placeholder="Registered mobile number" /></span></label><button type="button" className="auth-submit" onClick={async () => {
           if (!/^\+?[\d\s()-]{8,24}$/.test(mobileNumber.trim())) { setMessage('Enter a valid registered mobile number.'); setMessageType('error'); return; }
           try {
-            const response = await fetch(`${API_URL}/auth/forgot-password`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mobileNumber: mobileNumber.trim() }) });
+            const response = await runWithGlobalLoading(() => fetch(`${API_URL}/auth/forgot-password`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mobileNumber: mobileNumber.trim() }) }));
             const result = await response.json();
             setRecovering(false);
             setMessage(result.message || 'Password recovery requested.');

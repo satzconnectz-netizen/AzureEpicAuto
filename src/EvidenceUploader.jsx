@@ -1,9 +1,10 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { Download, Eye, FileText, Image, LoaderCircle, RotateCw, Trash2, Upload, X } from 'lucide-react';
+import { CheckCircle2, Download, Eye, FileText, Image, LoaderCircle, RotateCw, Trash2, Upload, X } from 'lucide-react';
 import DeleteConfirmation from './DeleteConfirmation.jsx';
 import { getApiUrl } from './apiUrl.js';
 import { formatAuditDateTime, sortByLatestActivity } from '../shared/audit.js';
 import { EVIDENCE_MODULES, EVIDENCE_TYPES, MAX_EVIDENCE_FILES_PER_TRANSACTION } from '../shared/evidenceModules.js';
+import { runWithGlobalLoading } from './globalLoading.js';
 import './evidenceUploader.css';
 
 const API_URL = `${getApiUrl(window.location.hostname, import.meta.env.VITE_API_URL)}/evidence`;
@@ -28,6 +29,16 @@ function sessionToken() {
 
 function formatSize(bytes) {
   return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function PendingImagePreview({ file }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(file);
+    setUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [file]);
+  return url ? <img className="evidence-image-preview" src={url} alt={`Preview of ${file.name}`} /> : <Image size={18} />;
 }
 
 function uploadFile({ file, moduleName, referenceId, evidenceType, onProgress, mappingId = '' }) {
@@ -86,11 +97,11 @@ function scheduleEvidenceCountFlush(moduleName) {
     try {
       const token = sessionToken();
       if (!token) throw new Error('Your session has expired. Sign in again.');
-      const response = await fetch(`${API_URL}/counts`, {
+      const response = await runWithGlobalLoading(() => fetch(`${API_URL}/counts`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ moduleName, referenceIds: batch.map(([referenceId]) => referenceId) }),
-      });
+      }));
       if (!response.ok) throw new Error('Evidence count unavailable.');
       const result = await response.json();
       for (const [referenceId, waiters] of batch) {
@@ -148,6 +159,10 @@ const EvidenceUploader = forwardRef(function EvidenceUploader({
   maxFileSize = 10 * 1024 * 1024,
   maxFiles = FILE_LIMIT,
   allowedFileTypes = ACCEPTED_TYPES,
+  buttonOnly = false,
+  buttonLabel = 'Choose files',
+  showPendingUploadControls = false,
+  showUploadDate = false,
   onUploadSuccess,
   onRemoveSuccess,
   onError,
@@ -173,15 +188,18 @@ const EvidenceUploader = forwardRef(function EvidenceUploader({
   useEffect(() => { onErrorRef.current = onError; }, [onError]);
   useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
   useEffect(() => setSelectedType(defaultEvidenceType(moduleName, evidenceType)), [moduleName, evidenceType]);
-  useImperativeHandle(ref, () => ({ uploadPending }));
+  useImperativeHandle(ref, () => ({
+    uploadPending,
+    openFileDialog: () => inputRef.current?.click(),
+  }));
 
   async function refresh() {
     if (!hasReference) return;
     const token = sessionToken();
     if (!token) throw new Error('Your session has expired. Sign in again.');
-    const response = await fetch(`${API_URL}/module/${encodeURIComponent(moduleName)}/${encodeURIComponent(referenceId)}`, {
+    const response = await runWithGlobalLoading(() => fetch(`${API_URL}/module/${encodeURIComponent(moduleName)}/${encodeURIComponent(referenceId)}`, {
       headers: { Authorization: `Bearer ${token}` },
-    });
+    }));
 
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Evidence could not be loaded.');
@@ -198,9 +216,9 @@ const EvidenceUploader = forwardRef(function EvidenceUploader({
     }
     setLoading(true);
     const token = sessionToken();
-    fetch(`${API_URL}/module/${encodeURIComponent(moduleName)}/${encodeURIComponent(referenceId)}`, {
+    runWithGlobalLoading(() => fetch(`${API_URL}/module/${encodeURIComponent(moduleName)}/${encodeURIComponent(referenceId)}`, {
       headers: { Authorization: `Bearer ${token}` },
-    }).then(async (response) => {
+    })).then(async (response) => {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Evidence could not be loaded.');
       return result;
@@ -283,7 +301,7 @@ const EvidenceUploader = forwardRef(function EvidenceUploader({
 
   async function uploadPending(targetReferenceId = referenceId) {
     if (!pendingFiles.length) return [];
-    return uploadFiles(pendingFiles, '', targetReferenceId);
+    return runWithGlobalLoading(() => uploadFiles(pendingFiles, '', targetReferenceId));
   }
 
   async function processUploads(files, mappingId = '') {
@@ -293,7 +311,7 @@ const EvidenceUploader = forwardRef(function EvidenceUploader({
         setPendingFiles((current) => [...current, ...files]);
         setError('');
       } else {
-        await uploadFiles(files, mappingId);
+        await runWithGlobalLoading(() => uploadFiles(files, mappingId));
       }
     } catch (uploadError) {
       setError(uploadError.message);
@@ -315,10 +333,10 @@ const EvidenceUploader = forwardRef(function EvidenceUploader({
     try {
       const token = sessionToken();
       if (!token) throw new Error('Your session has expired. Sign in again.');
-      const response = await fetch(`${API_URL}/mapping/${encodeURIComponent(deleteCandidate.mappingId)}`, {
+      const response = await runWithGlobalLoading(() => fetch(`${API_URL}/mapping/${encodeURIComponent(deleteCandidate.mappingId)}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
-      });
+      }));
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Evidence could not be removed.');
       setEvidence((current) => current.filter((evidenceItem) => evidenceItem.mappingId !== deleteCandidate.mappingId));
@@ -342,9 +360,9 @@ const EvidenceUploader = forwardRef(function EvidenceUploader({
   async function openFile(item, action) {
     try {
       const token = sessionToken();
-      const response = await fetch(`${API_URL}/${encodeURIComponent(item.evidenceId)}/${action}`, {
+      const response = await runWithGlobalLoading(() => fetch(`${API_URL}/${encodeURIComponent(item.evidenceId)}/${action}`, {
         headers: { Authorization: `Bearer ${token}` },
-      });
+      }));
       if (!response.ok) {
         const result = await response.json();
         throw new Error(result.error || 'Evidence could not be opened.');
@@ -373,24 +391,62 @@ const EvidenceUploader = forwardRef(function EvidenceUploader({
 
   const visibleEvidence = showAudit ? sortByLatestActivity(evidence) : evidence;
 
+  const uploadControls = <>
+    {!readOnly && usable && <div
+      className={buttonOnly ? 'evidence-button-only' : `evidence-dropzone${dragging ? ' is-dragging' : ''}`}
+      onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(event) => { event.preventDefault(); setDragging(false); acceptFiles(event.dataTransfer.files); }}
+    >
+      {!buttonOnly && <><Upload size={16} /><div><strong>Drop files or choose files</strong><small>PDF, JPG, JPEG, PNG · max {formatSize(maxFileSize)}</small></div></>}
+      {!buttonOnly && <label className="evidence-category"><span>Category</span><select aria-label="Evidence category" value={selectedType} onChange={(event) => setSelectedType(event.target.value)}><option value={EVIDENCE_TYPES.BILL}>Bill</option><option value={EVIDENCE_TYPES.PAYMENT}>Payment</option><option value={EVIDENCE_TYPES.OTHER}>Other</option></select></label>}
+      <button type="button" className={buttonOnly ? 'button payment-action-button evidence-upload-button' : 'button button-quiet'} onClick={() => inputRef.current?.click()} disabled={loading || isUploading}>{loading || isUploading ? <LoaderCircle size={16} className="payment-button-spin" /> : <Upload size={16} />}{buttonLabel}</button>
+      <input ref={inputRef} className="evidence-file-input" type="file" multiple={allowMultiple} accept={allowedFileTypes.join(',')} onChange={(event) => acceptFiles(event.target.files)} />
+    </div>}
+    {!usable && <p className="evidence-empty">Save this transaction before attaching evidence.</p>}
+  </>;
+
+  if (buttonOnly) {
+    return <div className="evidence-button-only-wrap" onClick={(event) => event.stopPropagation()}>
+      {uploadControls}
+      {loading && <p className="evidence-loading"><LoaderCircle size={15} className="evidence-spin" /> Loading evidence…</p>}
+      {pendingFiles.length > 0 && <div className="evidence-pending-controls">
+        <ul className="evidence-list evidence-pending-list">{pendingFiles.map((file, index) => <li key={`${file.name}-${file.lastModified}-${index}`}>
+          {file.type.startsWith('image/') && <PendingImagePreview file={file} />}
+          {!file.type.startsWith('image/') && <FileText size={18} />}
+          <span className="evidence-file-details"><strong>{file.name}</strong><small>{formatSize(file.size)} · Pending upload</small></span>
+          <button type="button" title={`Remove ${file.name}`} aria-label={`Remove ${file.name}`} onClick={() => setPendingFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))} disabled={isUploading}><X size={14} /></button>
+        </li>)}</ul>
+        {showPendingUploadControls && <div className="evidence-pending-actions">
+          <button type="button" className="button button-primary button-compact" disabled={isUploading} onClick={() => uploadPending().catch((uploadError) => setError(uploadError.message))}>{isUploading ? 'Uploading…' : 'Upload'}</button>
+          <button type="button" className="button button-quiet button-compact" disabled={isUploading} onClick={() => setPendingFiles([])}>Cancel</button>
+        </div>}
+      </div>}
+      {uploads.length > 0 && <div className="evidence-uploads">{uploads.map((upload) => <div key={upload.id} className="evidence-upload-progress"><span>{upload.name}</span><progress max="100" value={upload.progress} /><small>{upload.error || `${upload.progress}%`}</small></div>)}</div>}
+      {error && <p className="evidence-error" role="alert">{error}</p>}
+      {!loading && hasReference && evidence.length === 0 && !error && <p className="evidence-empty">No evidence uploaded.</p>}
+      {visibleEvidence.length > 0 && <p className="evidence-uploaded-status"><CheckCircle2 size={14} /> Evidence Uploaded</p>}
+      {visibleEvidence.length > 0 && <ul className="evidence-list">{visibleEvidence.map((item) => {
+        const ImageIcon = item.mimeType.startsWith('image/') ? Image : FileText;
+        return <li key={item.mappingId}>
+          <ImageIcon size={18} />
+          <span className="evidence-file-details"><strong>{item.fileName}</strong><small>{formatSize(item.fileSize)}</small>{showUploadDate && <small>Uploaded: {formatAuditDateTime(item.createdDate)}</small>}</span>
+          <button type="button" title={`Preview ${item.fileName}`} aria-label={`Preview ${item.fileName}`} onClick={() => openFile(item, 'preview')}><Eye size={16} /></button>
+          <button type="button" title={`Download ${item.fileName}`} aria-label={`Download ${item.fileName}`} onClick={() => openFile(item, 'download')}><Download size={16} /></button>
+        </li>;
+      })}</ul>}
+      {previewUrl && <div className="evidence-preview-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) { URL.revokeObjectURL(previewUrl); setPreviewUrl(''); } }}>
+        <section className="evidence-preview" role="dialog" aria-modal="true" aria-label={`Preview ${previewName}`}><header><strong>{previewName}</strong><button type="button" aria-label="Close preview" onClick={() => { URL.revokeObjectURL(previewUrl); setPreviewUrl(''); }}><X size={18} /></button></header><iframe title={`Preview ${previewName}`} src={previewUrl} /></section>
+      </div>}
+    </div>;
+  }
+
   return <section className="evidence-uploader" aria-label="Supporting evidence">
     <header className="evidence-uploader-heading">
       <h4>Supporting evidence</h4>
       <span>{evidence.length + pendingFiles.length}/{FILE_LIMIT} files</span>
     </header>
-    {!readOnly && usable && <div
-      className={`evidence-dropzone${dragging ? ' is-dragging' : ''}`}
-      onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
-      onDragLeave={() => setDragging(false)}
-      onDrop={(event) => { event.preventDefault(); setDragging(false); acceptFiles(event.dataTransfer.files); }}
-    >
-      <Upload size={16} />
-      <div><strong>Drop files or choose files</strong><small>PDF, JPG, JPEG, PNG · max {formatSize(maxFileSize)}</small></div>
-      <label className="evidence-category"><span>Category</span><select aria-label="Evidence category" value={selectedType} onChange={(event) => setSelectedType(event.target.value)}><option value={EVIDENCE_TYPES.BILL}>Bill</option><option value={EVIDENCE_TYPES.PAYMENT}>Payment</option><option value={EVIDENCE_TYPES.OTHER}>Other</option></select></label>
-      <button type="button" className="button button-quiet" onClick={() => inputRef.current?.click()} disabled={loading || isUploading}>Choose files</button>
-      <input ref={inputRef} className="evidence-file-input" type="file" multiple={allowMultiple} accept={allowedFileTypes.join(',')} onChange={(event) => acceptFiles(event.target.files)} />
-    </div>}
-    {!usable && <p className="evidence-empty">Save this transaction before attaching evidence.</p>}
+    {uploadControls}
     {loading && <p className="evidence-loading"><LoaderCircle size={15} className="evidence-spin" /> Loading evidence…</p>}
     {pendingFiles.length > 0 && <ul className="evidence-list evidence-pending-list">{pendingFiles.map((file, index) => <li key={`${file.name}-${file.lastModified}-${index}`}><FileText size={14} /><span className="evidence-file-details"><strong>{file.name}</strong><small>{formatSize(file.size)} · Pending upload</small></span><button type="button" title={`Remove ${file.name}`} aria-label={`Remove ${file.name}`} onClick={() => setPendingFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))} disabled={isUploading}><X size={14} /></button></li>)}</ul>}
     {uploads.length > 0 && <div className="evidence-uploads">{uploads.map((upload) => <div key={upload.id} className="evidence-upload-progress"><span>{upload.name}</span><progress max="100" value={upload.progress} /><small>{upload.error || `${upload.progress}%`}</small>{upload.error && <button type="button" onClick={() => deferUpload && !upload.mappingId ? uploadPending() : processUploads([upload.file], upload.mappingId)}>Retry</button>}</div>)}</div>}

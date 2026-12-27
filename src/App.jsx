@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, ArrowDownLeft, ArrowUpRight, BadgeCheck, Bell, CalendarDays, Check,
   CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp,
-  Clock3, Download, FileSpreadsheet, FileText, Filter, Home, KeyRound, LayoutDashboard,
+  Clock3, Download, FileSpreadsheet, FileText, Filter, Home, KeyRound, LayoutDashboard, LoaderCircle,
   LogOut, Menu, MessageCircle, MoreHorizontal, Pencil, Plus, Save, Search, Settings2, ShieldCheck,
   Paperclip, Trash2, UserRound, UsersRound, WalletCards, X,
 } from 'lucide-react';
@@ -13,6 +13,8 @@ import { buildMaintenanceWhatsAppMessage } from './maintenanceWhatsAppMessage.js
 import { buildPhaseMaintenanceOverview, getCurrentFinancialQuarter, isMaintenanceNotApplicable, isMovedInOwner } from './phaseMaintenanceOverview.js';
 import { downloadMaintenanceChartImage, downloadPendingOwnersImage } from './chartImageExport.js';
 import { downloadReceiptPdf, shareReceiptViaWhatsApp } from './receiptPdf.js';
+import { buildUpiPaymentUrl, openUpiPayment } from './upiPayment.js';
+import { isGlobalLoading, runWithGlobalLoading, startGlobalLoading, stopGlobalLoading, subscribeGlobalLoading } from './globalLoading.js';
 import EvidenceUploader, { EvidenceCount } from './EvidenceUploader.jsx';
 import { formatAuditDateTime, sortByLatestActivity } from '../shared/audit.js';
 import { EVIDENCE_MODULES, EVIDENCE_TYPES } from '../shared/evidenceModules.js';
@@ -241,16 +243,18 @@ function makeId(prefix, rows) {
 }
 
 async function request(action, payload = {}) {
-  const session = JSON.parse(localStorage.getItem(AUTH_STORAGE_KEY) || 'null');
-  if (!session?.access_token) throw new Error('Your session has expired. Sign in again.');
-  const response = await fetch(API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
-    body: JSON.stringify({ action, ...payload }),
+  return runWithGlobalLoading(async () => {
+    const session = JSON.parse(localStorage.getItem(AUTH_STORAGE_KEY) || 'null');
+    if (!session?.access_token) throw new Error('Your session has expired. Sign in again.');
+    const response = await fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify({ action, ...payload }),
+    });
+    const result = await response.json();
+    if (!response.ok || result.error) throw new Error(result.error || `Treasury API returned ${response.status}`);
+    return result;
   });
-  const result = await response.json();
-  if (!response.ok || result.error) throw new Error(result.error || `Treasury API returned ${response.status}`);
-  return result;
 }
 
 function readSession() {
@@ -265,6 +269,7 @@ function App() {
   const [session, setSession] = useState(readSession);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState('');
+  const [globalLoading, setGlobalLoading] = useState(false);
 
   useEffect(() => {
     if (!session?.access_token) {
@@ -272,7 +277,7 @@ function App() {
       return undefined;
     }
     let active = true;
-    fetch(`${API_URL}/auth/session`, { headers: { Authorization: `Bearer ${session.access_token}` } })
+    runWithGlobalLoading(() => fetch(`${API_URL}/auth/session`, { headers: { Authorization: `Bearer ${session.access_token}` } }))
       .then(async (response) => {
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'Your session is no longer valid.');
@@ -304,15 +309,41 @@ function App() {
     setSession(null);
   }, [session, role]);
 
-  if (authLoading) return <div className="auth-loading"><span className="auth-brand-mark"><i /><i /><i /><i /></span><span>Verifying secure session</span></div>;
-  if (!session || !['owner', 'admin', 'executive_member'].includes(role)) {
-    return <AuthScreen initialError={authError} onAuthenticated={(nextSession) => { localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextSession)); setAuthError(''); setSession(nextSession); }} />;
-  }
-  return <TreasuryApp role={role} user={session.user} onSignOut={(message = '') => {
-    if (typeof message === 'string' && message) setAuthError(message);
-    localStorage.removeItem(AUTH_STORAGE_KEY);
-    setSession(null);
-  }} />;
+  useEffect(() => subscribeGlobalLoading(setGlobalLoading), []);
+
+  useEffect(() => {
+    let fallbackTimer = null;
+    const handleButtonClick = (event) => {
+      if (!(event.target instanceof Element) || !event.target.closest('button')) return;
+      if (isGlobalLoading()) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      startGlobalLoading();
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = window.setTimeout(stopGlobalLoading, 650);
+    };
+    document.addEventListener('click', handleButtonClick, true);
+    return () => {
+      document.removeEventListener('click', handleButtonClick, true);
+      window.clearTimeout(fallbackTimer);
+    };
+  }, []);
+
+  const content = authLoading
+    ? <div className="auth-loading"><span className="auth-brand-mark"><i /><i /><i /><i /></span><span>Verifying secure session</span></div>
+    : !session || !['owner', 'admin', 'executive_member'].includes(role)
+      ? <AuthScreen initialError={authError} onAuthenticated={(nextSession) => { localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextSession)); setAuthError(''); setSession(nextSession); }} />
+      : <TreasuryApp role={role} user={session.user} onSignOut={(message = '') => {
+        if (typeof message === 'string' && message) setAuthError(message);
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+        setSession(null);
+      }} />;
+  return <>
+    {content}
+    {globalLoading && <div className="global-loading-overlay" role="status" aria-live="polite"><div><img src="/loading-spinner.svg" alt="" /><span>Please wait...</span></div></div>}
+  </>;
 }
 
 function TreasuryApp({ role, user, onSignOut }) {
@@ -1325,7 +1356,7 @@ function TreasuryApp({ role, user, onSignOut }) {
           {page === 'income' && canAccessAdminWorkspace && !isMyAccountWorkspace && <IncomePage role={role} selectedFinancialYear={selectedFinancialYear} setSelectedFinancialYear={setSelectedFinancialYear} />}
           {page === 'expenses' && canAccessAdminWorkspace && !isMyAccountWorkspace && <ExpensesPage initialFilter={navigationView === 'All' ? 'All requests' : navigationView} expenses={filteredExpenses} query={query} setQuery={setQuery} selectedFinancialYear={selectedFinancialYear} setSelectedFinancialYear={setSelectedFinancialYear} onNew={() => openExpenseEditor()} onSelect={setSelectedExpense} canDelete={role === 'admin'} showAudit={canAccessAdminWorkspace} onDelete={deleteExpense} />}
           {page === 'payments' && canAccessAdminWorkspace && !isMyAccountWorkspace && <OwnersMaintenancePage initialStatusFilter="All" payments={movedInMaintenance.filter((item) => recordMatchesFinancialYear(item, selectedFinancialYear))} owners={movedInOwners} selectedFinancialYear={selectedFinancialYear} setSelectedFinancialYear={setSelectedFinancialYear} onUpdateStatus={updateMaintenanceStatus} onEditPayment={openMaintenanceEditor} onDelete={deleteMaintenance} busy={busy} currentOwnerId={user.id} readOnly={isExecutiveMember} />}
-          {page === 'my-maintenance' && isMyAccountWorkspace && <MyMaintenancePage initialView={navigationView} payments={myMaintenancePayments.filter((item) => movedInOwnerIds.has(String(item.ownerId)) && String(item.ownerId) === String(user.id))} owner={myProfile} loading={myMaintenanceLoading} onEditPayment={openMaintenanceEditor} tourPaymentId={pendingPaymentTourPaymentId} />}
+          {page === 'my-maintenance' && isMyAccountWorkspace && <MyMaintenancePage initialView={navigationView} payments={myMaintenancePayments.filter((item) => movedInOwnerIds.has(String(item.ownerId)) && String(item.ownerId) === String(user.id))} owner={myProfile} loading={myMaintenanceLoading} onEditPayment={openMaintenanceEditor} onEvidenceUploaded={() => notify('Evidence uploaded successfully.')} tourPaymentId={pendingPaymentTourPaymentId} />}
           {page === 'owners-maintenance' && canAccessAdminWorkspace && !isMyAccountWorkspace && <OwnersMaintenancePage initialStatusFilter={navigationView} payments={movedInMaintenance.filter((item) => recordMatchesFinancialYear(item, selectedFinancialYear))} owners={movedInOwners} selectedFinancialYear={selectedFinancialYear} setSelectedFinancialYear={setSelectedFinancialYear} onUpdateStatus={updateMaintenanceStatus} onEditPayment={openMaintenanceEditor} onDelete={deleteMaintenance} busy={busy} currentOwnerId={user.id} readOnly={isExecutiveMember} />}
 
           {page === 'quarterly' && canAccessAdminWorkspace && !isMyAccountWorkspace && <QuarterlyManagementPage owners={movedInOwners} financialYears={data.financialYears || []} selectedFinancialYear={selectedFinancialYear} setSelectedFinancialYear={setSelectedFinancialYear} onSave={saveFinancialYear} onGenerate={generateQuarterlyMaintenanceBulk} busy={busy} readOnly={isExecutiveMember} />}
@@ -1720,13 +1751,13 @@ function Dashboard({ data, bankBalance, bankBalanceLoading, bankBalanceError, se
     setChartExporting(true);
     setChartExportError('');
     try {
-      await downloadMaintenanceChartImage({
+      await runWithGlobalLoading(() => downloadMaintenanceChartImage({
         quarters: overview.quarters,
         financialYear: selectedFinancialYear,
         totalCollectedAmount,
         formatAmount: money,
         fileName: `maintenance-collected-${selectedFinancialYear}.png`,
-      });
+      }));
     } catch (error) {
       setChartExportError(error instanceof Error ? error.message : 'The chart image could not be downloaded.');
     } finally {
@@ -1740,11 +1771,11 @@ function Dashboard({ data, bankBalance, bankBalanceLoading, bankBalanceError, se
     setPendingOwnersExporting(true);
     setPendingOwnersExportError('');
     try {
-      await downloadPendingOwnersImage({
+      await runWithGlobalLoading(() => downloadPendingOwnersImage({
         quarter,
         financialYear: selectedFinancialYear,
         fileName: `pending-maintenance-payment-owners-${summaryQuarter}-${selectedFinancialYear}.png`,
-      });
+      }));
     } catch (error) {
       setPendingOwnersExportError(error instanceof Error ? error.message : 'The pending owners image could not be downloaded.');
     } finally {
@@ -2372,7 +2403,7 @@ function GuidedTour({ step, steps, onStep, onClose, onFinish, paymentId, mobileN
   </>;
 }
 
-function MyMaintenancePage({ payments, owner, loading, onEditPayment, tourPaymentId = '', initialView = 'All' }) {
+function MyMaintenancePage({ payments, owner, loading, onEditPayment, onEvidenceUploaded, tourPaymentId = '', initialView = 'All' }) {
   const currentFinancialYear = financialYear();
   const [financialYearFilter, setFinancialYearFilter] = useState(currentFinancialYear);
   const [quarterFilter, setQuarterFilter] = useState('All quarters');
@@ -2400,9 +2431,12 @@ function MyMaintenancePage({ payments, owner, loading, onEditPayment, tourPaymen
   const paid = visible.reduce((sum, payment) => sum + maintenancePaidAmount(payment), 0);
   const pending = Math.max(0, total - paid);
   const pageTitle = receiptsOnly ? 'My Receipts' : initialView === 'Pending' ? 'Submit Payment' : initialView === 'Paid' ? 'Payment History' : 'My Maintenance';
+  const showEvidenceUpload = initialView === 'Pending';
   const [receiptActionError, setReceiptActionError] = useState('');
   const [receiptActionBusy, setReceiptActionBusy] = useState('');
   const [evidenceUploadDates, setEvidenceUploadDates] = useState({});
+  const [payNowFeedback, setPayNowFeedback] = useState('');
+  const [payNowProcessingIds, setPayNowProcessingIds] = useState(() => new Set());
 
   useEffect(() => {
     if (!receiptsOnly) return undefined;
@@ -2414,9 +2448,9 @@ function MyMaintenancePage({ payments, owner, loading, onEditPayment, tourPaymen
       return undefined;
     }
     Promise.all(payments.map(async (payment) => {
-      const response = await fetch(`${API_URL}/evidence/module/${encodeURIComponent(EVIDENCE_MODULES.MAINTENANCE)}/${encodeURIComponent(payment.id)}`, {
+      const response = await runWithGlobalLoading(() => fetch(`${API_URL}/evidence/module/${encodeURIComponent(EVIDENCE_MODULES.MAINTENANCE)}/${encodeURIComponent(payment.id)}`, {
         headers: { Authorization: `Bearer ${token}` },
-      });
+      }));
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Evidence upload date could not be loaded.');
       const paymentEvidence = (result.evidence || [])
@@ -2431,11 +2465,11 @@ function MyMaintenancePage({ payments, owner, loading, onEditPayment, tourPaymen
     return () => { active = false; };
   }, [payments, receiptsOnly]);
 
-  function downloadReceipt(payment) {
+  async function downloadReceipt(payment) {
     setReceiptActionError('');
     setReceiptActionBusy(payment.id);
     try {
-      downloadReceiptPdf({ payment, owner, evidenceUploadDate: evidenceUploadDates[payment.id] });
+      await runWithGlobalLoading(() => downloadReceiptPdf({ payment, owner, evidenceUploadDate: evidenceUploadDates[payment.id] }));
     } catch (error) {
       setReceiptActionError(error instanceof Error ? error.message : 'The receipt PDF could not be downloaded.');
     } finally {
@@ -2447,11 +2481,38 @@ function MyMaintenancePage({ payments, owner, loading, onEditPayment, tourPaymen
     setReceiptActionError('');
     setReceiptActionBusy(payment.id);
     try {
-      await shareReceiptViaWhatsApp({ payment, owner, evidenceUploadDate: evidenceUploadDates[payment.id] });
+      await runWithGlobalLoading(() => shareReceiptViaWhatsApp({ payment, owner, evidenceUploadDate: evidenceUploadDates[payment.id] }));
     } catch (error) {
       setReceiptActionError(error instanceof Error ? error.message : 'The receipt could not be shared through WhatsApp.');
     } finally {
       setReceiptActionBusy('');
+    }
+
+    function payNow(payment) {
+      if (payNowProcessingIds.has(payment.id)) return;
+      setPayNowFeedback('');
+      setPayNowProcessingIds((current) => new Set(current).add(payment.id));
+      try {
+        const outstandingAmount = maintenanceBalance(payment);
+        const plotNumber = owner?.plotNumber || payment.plotNumber;
+        const phase = owner?.phase || payment.phaseNumber;
+        const url = buildUpiPaymentUrl({
+          outstandingAmount,
+          plotNumber,
+          phase,
+          quarter: payment.quarter,
+        });
+        setPayNowFeedback('Opening your UPI app. If no app opens, install or select a supported UPI app and try again. Payment status will not change automatically.');
+        openUpiPayment(url);
+      } catch (error) {
+        setPayNowFeedback(error instanceof Error ? error.message : 'The UPI payment link could not be opened.');
+      } finally {
+        window.setTimeout(() => setPayNowProcessingIds((current) => {
+          const next = new Set(current);
+          next.delete(payment.id);
+          return next;
+        }), 700);
+      }
     }
   }
 
@@ -2463,8 +2524,8 @@ function MyMaintenancePage({ payments, owner, loading, onEditPayment, tourPaymen
       <select className="select-compact" aria-label="Filter by quarter" value={quarterFilter} onChange={(event) => setQuarterFilter(event.target.value)}>{['All quarters', ...QUARTERS].map((item) => <option key={item}>{item}</option>)}</select>
       <select className="select-compact" aria-label="Filter by payment status" value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setReceiptsOnly(false); }}>{['All', 'Pending', 'Pending Approval', 'Rejected', 'Paid', 'Approved', 'NA'].map((item) => <option key={item}>{item}</option>)}</select>
     </ListToolbar>
-    <div className="panel listing-panel"><div className="table-wrap"><table className="data-table">
-      <thead><tr><th>FINANCIAL YEAR</th><th>QUARTER</th><th>MAINTENANCE</th><th>PAID</th><th>BALANCE</th>{receiptsOnly && <th>RECEIPT ACTIONS</th>}<th>STATUS</th><th>PAYMENT DATE</th></tr></thead>
+    <div className="panel listing-panel"><div className="table-wrap"><table className={`data-table${showEvidenceUpload ? ' payment-layout-table' : ''}`}>
+      <thead><tr><th>FINANCIAL YEAR</th>{showEvidenceUpload && <th>PAY NOW / EVIDENCE</th>}{!showEvidenceUpload && <th>QUARTER</th>}<th>PAYMENT DETAILS</th><th>MAINTENANCE</th><th>PAID</th>{!showEvidenceUpload && <th>BALANCE</th>}{receiptsOnly && <th>RECEIPT ACTIONS</th>}<th>STATUS</th><th>PAYMENT DATE</th></tr></thead>
       <tbody>{visible.map((payment) => {
         const editable = Boolean(onEditPayment) && ['Pending', 'Rejected'].includes(payment.status);
         const openPayment = () => { if (editable) onEditPayment(payment); };
@@ -2475,10 +2536,36 @@ function MyMaintenancePage({ payments, owner, loading, onEditPayment, tourPaymen
           }
         }}>
           <td>{yearFor(payment)}</td>
-          <td><span className="quarter-badge">{payment.quarter}</span></td>
+          {showEvidenceUpload && <td className="payment-action-cell"><div className="payment-action-stack">
+            <button type="button" className="button payment-action-button pay-now-button" title="Open Google Pay or another UPI app" aria-label={`Pay outstanding maintenance for ${payment.quarter}`} disabled={payNowProcessingIds.has(payment.id) || maintenanceBalance(payment) <= 0} onClick={(event) => { event.stopPropagation(); payNow(payment); }}>{payNowProcessingIds.has(payment.id) ? <LoaderCircle size={16} className="payment-button-spin" /> : <WalletCards size={16} />}<span><strong>GPay</strong> Pay Now</span></button>
+            {['Pending', 'Rejected'].includes(payment.status)
+              ? <EvidenceUploader
+                moduleName={EVIDENCE_MODULES.MAINTENANCE}
+                referenceId={payment.id}
+                evidenceType={EVIDENCE_TYPES.PAYMENT}
+                deferUpload
+                buttonOnly
+                buttonLabel="Upload Evidence"
+                showPendingUploadControls
+                showUploadDate
+                maxFiles={2}
+                onUploadSuccess={onEvidenceUploaded}
+              />
+              : <span className="evidence-empty-inline">Evidence upload unavailable</span>}
+          </div></td>}
+          {!showEvidenceUpload && <td><span className="quarter-badge">{payment.quarter}</span></td>}
+          <td className={showEvidenceUpload ? 'payment-details-cell' : ''}>{showEvidenceUpload
+            ? <div className="payment-detail-list">
+              <strong>{owner?.name || payment.ownerName || payment.owner || 'Owner'}</strong>
+              <span><small>Plot Number</small><b>{owner?.plotNumber || payment.plotNumber || '—'}</b></span>
+              <span><small>Phase</small><b>{owner?.phase || (payment.phaseNumber ? `Phase ${payment.phaseNumber}` : '—')}</b></span>
+              <span><small>Quarter</small><b>{payment.quarter}</b></span>
+              <span><small>Outstanding Amount</small><b>{money(maintenanceBalance(payment))}</b></span>
+            </div>
+            : <span className="activity-name"><strong>{owner?.name || payment.ownerName || payment.owner || 'Owner'}</strong><small>Plot {owner?.plotNumber || payment.plotNumber || '—'} · {owner?.phase || (payment.phaseNumber ? `Phase ${payment.phaseNumber}` : '—')}</small></span>}</td>
           <td className="amount-cell">{money(payment.paymentAmount ?? payment.amount)}</td>
           <td className="amount-cell">{money(isMaintenanceCollected(payment) ? payment.paidAmount ?? payment.paymentAmount ?? payment.amount : 0)}</td>
-          <td className="amount-cell">{money(maintenanceBalance(payment))}</td>
+          {!showEvidenceUpload && <td className="amount-cell">{money(maintenanceBalance(payment))}</td>}
           {receiptsOnly && <td><div className="receipt-actions">
             <button type="button" className="icon-button receipt-download" title="Download Receipt" aria-label={`Download receipt for ${payment.quarter}`} disabled={receiptActionBusy === payment.id} onClick={(event) => { event.stopPropagation(); downloadReceipt(payment); }}><Download size={17} /></button>
             <button type="button" className="icon-button receipt-whatsapp" title="Share via WhatsApp" aria-label={`Share receipt for ${payment.quarter} via WhatsApp`} disabled={receiptActionBusy === payment.id} onClick={(event) => { event.stopPropagation(); shareReceipt(payment); }}><MessageCircle size={17} /></button>
@@ -2489,6 +2576,7 @@ function MyMaintenancePage({ payments, owner, loading, onEditPayment, tourPaymen
       })}</tbody>
     </table>{visible.length === 0 && <EmptyState text={loading ? 'Loading your maintenance records...' : 'No maintenance records match these filters.'} />}</div></div>
     {receiptActionError && <div className="receipt-action-error" role="alert">{receiptActionError}</div>}
+    {payNowFeedback && <div className="pay-now-feedback" role="status">{payNowFeedback}</div>}
   </>;
 }
 
