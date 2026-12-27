@@ -2072,8 +2072,8 @@ function StatusPill({ status }) {
   return <span className={`status-pill status-${className}`}><i />{status}</span>;
 }
 
-function ListToolbar({ query, setQuery, children, placeholder = 'Search records...' }) {
-  return <div className="list-toolbar"><label className="search-box"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={placeholder} /><kbd>⌘ K</kbd></label><div className="toolbar-actions">{children}</div></div>;
+function ListToolbar({ query, setQuery, children, placeholder = 'Search records...', className = '' }) {
+  return <div className={`list-toolbar${className ? ` ${className}` : ''}`}><label className="search-box"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={placeholder} /><kbd>⌘ K</kbd></label><div className="toolbar-actions">{children}</div></div>;
 }
 
 function IncomePage({ role, selectedFinancialYear, setSelectedFinancialYear }) {
@@ -2406,10 +2406,18 @@ function GuidedTour({ step, steps, onStep, onClose, onFinish, paymentId, mobileN
 
 function MyMaintenancePage({ payments, owner, loading, onEditPayment, onEvidenceUploaded, tourPaymentId = '', initialView = 'All' }) {
   const currentFinancialYear = financialYear();
+  const [query, setQuery] = useState('');
   const [financialYearFilter, setFinancialYearFilter] = useState(currentFinancialYear);
   const [quarterFilter, setQuarterFilter] = useState('All quarters');
   const [statusFilter, setStatusFilter] = useState('All');
   const [receiptsOnly, setReceiptsOnly] = useState(initialView === 'Receipts');
+  const [isMobilePaymentLayout, setIsMobilePaymentLayout] = useState(() => window.matchMedia('(max-width: 768px)').matches);
+  useEffect(() => {
+    const mediaQuery = window.matchMedia('(max-width: 768px)');
+    const updateLayout = () => setIsMobilePaymentLayout(mediaQuery.matches);
+    mediaQuery.addEventListener('change', updateLayout);
+    return () => mediaQuery.removeEventListener('change', updateLayout);
+  }, []);
   useEffect(() => {
     setStatusFilter(initialView === 'Pending' ? 'Pending' : ['Paid', 'Receipts'].includes(initialView) ? 'Paid' : 'All');
     setReceiptsOnly(initialView === 'Receipts');
@@ -2426,7 +2434,15 @@ function MyMaintenancePage({ payments, owner, loading, onEditPayment, onEvidence
     (financialYearFilter === 'All' || yearFor(payment) === financialYearFilter)
     &&
     (quarterFilter === 'All quarters' || payment.quarter === quarterFilter)
-    && (statusFilter === 'All' || payment.status === statusFilter));
+    && (statusFilter === 'All' || payment.status === statusFilter)
+    && (!query.trim() || [
+      yearFor(payment),
+      payment.quarter,
+      payment.status,
+      owner?.name || payment.ownerName || payment.owner,
+      owner?.plotNumber || payment.plotNumber,
+      owner?.phase || payment.phaseNumber,
+    ].some((value) => String(value ?? '').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))));
   const total = visible.filter((payment) => !isMaintenanceNotApplicable(payment))
     .reduce((sum, payment) => sum + Number(payment.paymentAmount ?? payment.amount ?? 0), 0);
   const paid = visible.reduce((sum, payment) => sum + maintenancePaidAmount(payment), 0);
@@ -2488,44 +2504,110 @@ function MyMaintenancePage({ payments, owner, loading, onEditPayment, onEvidence
     } finally {
       setReceiptActionBusy('');
     }
+  }
 
-    function payNow(payment) {
-      if (payNowProcessingIds.has(payment.id)) return;
-      setPayNowFeedback('');
-      setPayNowProcessingIds((current) => new Set(current).add(payment.id));
-      try {
-        const outstandingAmount = maintenanceBalance(payment);
-        const plotNumber = owner?.plotNumber || payment.plotNumber;
-        const phase = owner?.phase || payment.phaseNumber;
-        const url = buildUpiPaymentUrl({
-          outstandingAmount,
-          plotNumber,
-          phase,
-          quarter: payment.quarter,
-        });
-        setPayNowFeedback('Opening your UPI app. If no app opens, install or select a supported UPI app and try again. Payment status will not change automatically.');
-        openUpiPayment(url);
-      } catch (error) {
-        setPayNowFeedback(error instanceof Error ? error.message : 'The UPI payment link could not be opened.');
-      } finally {
-        window.setTimeout(() => setPayNowProcessingIds((current) => {
-          const next = new Set(current);
-          next.delete(payment.id);
-          return next;
-        }), 700);
-      }
+  function payNow(payment) {
+    if (payNowProcessingIds.has(payment.id)) return;
+    setPayNowFeedback('');
+    setPayNowProcessingIds((current) => new Set(current).add(payment.id));
+    try {
+      const outstandingAmount = maintenanceBalance(payment);
+      const plotNumber = owner?.plotNumber || payment.plotNumber;
+      const phase = owner?.phase || payment.phaseNumber;
+      const url = buildUpiPaymentUrl({
+        outstandingAmount,
+        plotNumber,
+        phase,
+        quarter: payment.quarter,
+      });
+      setPayNowFeedback('Opening your UPI app. If no app opens, install or select a supported UPI app and try again. Payment status will not change automatically.');
+      openUpiPayment(url);
+    } catch (error) {
+      setPayNowFeedback(error instanceof Error ? error.message : 'The UPI payment link could not be opened.');
+    } finally {
+      window.setTimeout(() => setPayNowProcessingIds((current) => {
+        const next = new Set(current);
+        next.delete(payment.id);
+        return next;
+      }), 700);
     }
   }
+
+  const renderPaymentActions = (payment) => (
+    <div className="payment-action-stack">
+      <button type="button" className="button payment-action-button pay-now-button" title="Open Google Pay or another UPI app" aria-label={`Pay outstanding maintenance for ${payment.quarter}`} disabled={payNowProcessingIds.has(payment.id) || maintenanceBalance(payment) <= 0} onClick={(event) => { event.stopPropagation(); payNow(payment); }}>{payNowProcessingIds.has(payment.id) ? <LoaderCircle size={16} className="payment-button-spin" /> : <WalletCards size={16} />}<span><strong>GPay</strong> Pay Now</span></button>
+      {['Pending', 'Rejected'].includes(payment.status)
+        ? <EvidenceUploader
+          moduleName={EVIDENCE_MODULES.MAINTENANCE}
+          referenceId={payment.id}
+          evidenceType={EVIDENCE_TYPES.PAYMENT}
+          deferUpload
+          buttonOnly
+          buttonLabel="Upload Evidence"
+          showPendingUploadControls
+          showUploadDate
+          maxFiles={2}
+          onUploadSuccess={onEvidenceUploaded}
+        />
+        : <span className="evidence-empty-inline">Evidence upload unavailable</span>}
+    </div>
+  );
 
   return <>
     <PageHeading eyebrow="PERSONAL PAYMENTS" title={pageTitle} description="View only your own quarterly maintenance payment records." />
     <div className="payment-summary"><div><span>TOTAL MAINTENANCE</span><strong>{money(total)}</strong></div><div><span>TOTAL PAID</span><strong>{money(paid)}</strong></div><div><span>TOTAL PENDING</span><strong>{money(pending)}</strong></div></div>
-    <ListToolbar query="" setQuery={() => {}} placeholder="Search records...">
+    <ListToolbar className={showEvidenceUpload ? 'payment-list-toolbar' : ''} query={query} setQuery={setQuery} placeholder="Search records...">
       <label className="financial-year-control"><span>Financial year</span><select className="select-compact" aria-label="Filter by financial year" value={financialYearFilter} onChange={(event) => setFinancialYearFilter(event.target.value)}><option value="All">All financial years</option>{financialYears.map((year) => <option key={year} value={year}>{year === 'Unassigned' ? year : `FY ${year}`}</option>)}</select></label>
-      <select className="select-compact" aria-label="Filter by quarter" value={quarterFilter} onChange={(event) => setQuarterFilter(event.target.value)}>{['All quarters', ...QUARTERS].map((item) => <option key={item}>{item}</option>)}</select>
-      <select className="select-compact" aria-label="Filter by payment status" value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setReceiptsOnly(false); }}>{['All', 'Pending', 'Pending Approval', 'Rejected', 'Paid', 'Approved', 'NA'].map((item) => <option key={item}>{item}</option>)}</select>
+      <label className="financial-year-control payment-filter"><span>Quarter</span><select className="select-compact" aria-label="Filter by quarter" value={quarterFilter} onChange={(event) => setQuarterFilter(event.target.value)}>{['All quarters', ...QUARTERS].map((item) => <option key={item}>{item}</option>)}</select></label>
+      <label className="financial-year-control payment-filter"><span>Payment status</span><select className="select-compact" aria-label="Filter by payment status" value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setReceiptsOnly(false); }}>{['All', 'Pending', 'Pending Approval', 'Rejected', 'Paid', 'Approved', 'NA'].map((item) => <option key={item}>{item}</option>)}</select></label>
     </ListToolbar>
-    <div className="panel listing-panel"><div className="table-wrap"><table className={`data-table${showEvidenceUpload ? ' payment-layout-table' : ''}`}>
+    {showEvidenceUpload && isMobilePaymentLayout
+      ? <div className="payment-card-list">{visible.length === 0
+        ? <EmptyState text={loading ? 'Loading your maintenance records...' : 'No maintenance records match these filters.'} />
+        : visible.map((payment) => {
+          const editable = Boolean(onEditPayment) && ['Pending', 'Rejected'].includes(payment.status);
+          const paymentOwnerName = owner?.name || payment.ownerName || payment.owner || 'Owner';
+          const paymentPlotNumber = owner?.plotNumber || payment.plotNumber || '—';
+          const paymentPhase = owner?.phase || (payment.phaseNumber ? `Phase ${payment.phaseNumber}` : '—');
+          const paidAmount = isMaintenanceCollected(payment) ? payment.paidAmount ?? payment.paymentAmount ?? payment.amount : 0;
+          const openPayment = () => { if (editable) onEditPayment(payment); };
+          return <article
+            key={payment.id}
+            className={`payment-card${editable ? ' payment-card-editable' : ''}`}
+            data-tour-target={editable ? 'pending-payment' : undefined}
+            data-tour-payment-id={editable ? payment.id : undefined}
+            tabIndex={editable ? 0 : undefined}
+            aria-label={editable ? `Submit evidence for ${payment.quarter} maintenance payment` : undefined}
+            onClick={openPayment}
+            onKeyDown={(event) => {
+              if (editable && event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                event.preventDefault();
+                openPayment();
+              }
+            }}
+          >
+            <header className="payment-card-header">
+              <div className="payment-card-year"><span>Financial year</span><strong>{yearFor(payment)}</strong></div>
+              <span data-tour-target={String(payment.id) === String(tourPaymentId) ? 'payment-status' : undefined} data-tour-payment-id={String(payment.id) === String(tourPaymentId) ? payment.id : undefined}><StatusPill status={payment.status} /></span>
+            </header>
+            <section className="payment-card-owner">
+              <h2>{paymentOwnerName}</h2>
+              <dl className="payment-card-owner-details">
+                <div><dt>Plot Number</dt><dd>{paymentPlotNumber}</dd></div>
+                <div><dt>Phase</dt><dd>{paymentPhase}</dd></div>
+                <div><dt>Quarter</dt><dd>{payment.quarter || '—'}</dd></div>
+              </dl>
+            </section>
+            <section className="payment-card-metrics" aria-label="Payment details">
+              <div><span>Maintenance Amount</span><strong>{money(payment.paymentAmount ?? payment.amount)}</strong></div>
+              <div><span>Paid Amount</span><strong>{money(paidAmount)}</strong></div>
+              <div><span>Outstanding Amount</span><strong>{money(maintenanceBalance(payment))}</strong></div>
+              <div><span>Payment Date</span><strong>{shortDate(payment.paymentDate)}</strong></div>
+            </section>
+            <div className="payment-card-actions">{renderPaymentActions(payment)}</div>
+          </article>;
+        })}</div>
+      : <div className="panel listing-panel"><div className="table-wrap"><table className="data-table">
       <thead><tr><th>FINANCIAL YEAR</th>{showEvidenceUpload && <th>PAY NOW / EVIDENCE</th>}{!showEvidenceUpload && <th>QUARTER</th>}<th>PAYMENT DETAILS</th><th>MAINTENANCE</th><th>PAID</th>{!showEvidenceUpload && <th>BALANCE</th>}{receiptsOnly && <th>RECEIPT ACTIONS</th>}<th>STATUS</th><th>PAYMENT DATE</th></tr></thead>
       <tbody>{visible.map((payment) => {
         const editable = Boolean(onEditPayment) && ['Pending', 'Rejected'].includes(payment.status);
@@ -2536,26 +2618,10 @@ function MyMaintenancePage({ payments, owner, loading, onEditPayment, onEvidence
             openPayment();
           }
         }}>
-          <td>{yearFor(payment)}</td>
-          {showEvidenceUpload && <td className="payment-action-cell"><div className="payment-action-stack">
-            <button type="button" className="button payment-action-button pay-now-button" title="Open Google Pay or another UPI app" aria-label={`Pay outstanding maintenance for ${payment.quarter}`} disabled={payNowProcessingIds.has(payment.id) || maintenanceBalance(payment) <= 0} onClick={(event) => { event.stopPropagation(); payNow(payment); }}>{payNowProcessingIds.has(payment.id) ? <LoaderCircle size={16} className="payment-button-spin" /> : <WalletCards size={16} />}<span><strong>GPay</strong> Pay Now</span></button>
-            {['Pending', 'Rejected'].includes(payment.status)
-              ? <EvidenceUploader
-                moduleName={EVIDENCE_MODULES.MAINTENANCE}
-                referenceId={payment.id}
-                evidenceType={EVIDENCE_TYPES.PAYMENT}
-                deferUpload
-                buttonOnly
-                buttonLabel="Upload Evidence"
-                showPendingUploadControls
-                showUploadDate
-                maxFiles={2}
-                onUploadSuccess={onEvidenceUploaded}
-              />
-              : <span className="evidence-empty-inline">Evidence upload unavailable</span>}
-          </div></td>}
-          {!showEvidenceUpload && <td><span className="quarter-badge">{payment.quarter}</span></td>}
-          <td className={showEvidenceUpload ? 'payment-details-cell' : ''}>{showEvidenceUpload
+          <td data-label="Financial year">{yearFor(payment)}</td>
+          {showEvidenceUpload && <td className="payment-action-cell">{renderPaymentActions(payment)}</td>}
+          {!showEvidenceUpload && <td data-label="Quarter"><span className="quarter-badge">{payment.quarter}</span></td>}
+          <td data-label="Payment details" className={showEvidenceUpload ? 'payment-details-cell' : ''}>{showEvidenceUpload
             ? <div className="payment-detail-list">
               <strong>{owner?.name || payment.ownerName || payment.owner || 'Owner'}</strong>
               <span><small>Plot Number</small><b>{owner?.plotNumber || payment.plotNumber || '—'}</b></span>
@@ -2564,18 +2630,18 @@ function MyMaintenancePage({ payments, owner, loading, onEditPayment, onEvidence
               <span><small>Outstanding Amount</small><b>{money(maintenanceBalance(payment))}</b></span>
             </div>
             : <span className="activity-name"><strong>{owner?.name || payment.ownerName || payment.owner || 'Owner'}</strong><small>Plot {owner?.plotNumber || payment.plotNumber || '—'} · {owner?.phase || (payment.phaseNumber ? `Phase ${payment.phaseNumber}` : '—')}</small></span>}</td>
-          <td className="amount-cell">{money(payment.paymentAmount ?? payment.amount)}</td>
-          <td className="amount-cell">{money(isMaintenanceCollected(payment) ? payment.paidAmount ?? payment.paymentAmount ?? payment.amount : 0)}</td>
-          {!showEvidenceUpload && <td className="amount-cell">{money(maintenanceBalance(payment))}</td>}
+          <td data-label="Maintenance amount" className="amount-cell">{money(payment.paymentAmount ?? payment.amount)}</td>
+          <td data-label="Paid amount" className="amount-cell">{money(isMaintenanceCollected(payment) ? payment.paidAmount ?? payment.paymentAmount ?? payment.amount : 0)}</td>
+          {!showEvidenceUpload && <td data-label="Outstanding amount" className="amount-cell">{money(maintenanceBalance(payment))}</td>}
           {receiptsOnly && <td><div className="receipt-actions">
             <button type="button" className="icon-button receipt-download" title="Download Receipt" aria-label={`Download receipt for ${payment.quarter}`} disabled={receiptActionBusy === payment.id} onClick={(event) => { event.stopPropagation(); downloadReceipt(payment); }}><Download size={17} /></button>
             <button type="button" className="icon-button receipt-whatsapp" title="Share via WhatsApp" aria-label={`Share receipt for ${payment.quarter} via WhatsApp`} disabled={receiptActionBusy === payment.id} onClick={(event) => { event.stopPropagation(); shareReceipt(payment); }}><MessageCircle size={17} /></button>
           </div></td>}
-          <td data-tour-target={String(payment.id) === String(tourPaymentId) ? 'payment-status' : undefined} data-tour-payment-id={String(payment.id) === String(tourPaymentId) ? payment.id : undefined}><StatusPill status={payment.status} /></td>
-          <td>{shortDate(payment.paymentDate)}</td>
+          <td data-label="Payment status" data-tour-target={String(payment.id) === String(tourPaymentId) ? 'payment-status' : undefined} data-tour-payment-id={String(payment.id) === String(tourPaymentId) ? payment.id : undefined}><StatusPill status={payment.status} /></td>
+          <td data-label="Payment date">{shortDate(payment.paymentDate)}</td>
         </tr>;
       })}</tbody>
-    </table>{visible.length === 0 && <EmptyState text={loading ? 'Loading your maintenance records...' : 'No maintenance records match these filters.'} />}</div></div>
+    </table>{visible.length === 0 && <EmptyState text={loading ? 'Loading your maintenance records...' : 'No maintenance records match these filters.'} />}</div></div>}
     {receiptActionError && <div className="receipt-action-error" role="alert">{receiptActionError}</div>}
     {payNowFeedback && <div className="pay-now-feedback" role="status">{payNowFeedback}</div>}
   </>;
