@@ -16,19 +16,15 @@ export function buildUpiPaymentUrl({
     `Phase ${String(phase || '—').replace(/^Phase\s*/i, '').trim() || '—'}`,
     `Quarter ${String(quarter || '—').trim()}`,
   ].join(' | ');
-  const params = new URLSearchParams({
+  const params = {
     pa: UPI_ID,
     pn: UPI_RECEIVER_NAME,
     am: amount.toFixed(2),
     cu: 'INR',
     tn: description,
-  });
-  return `upi://pay?${params.toString()}`;
-}
-
-export function openUpiPayment(url) {
-  if (!String(url || '').startsWith('upi://pay?')) {
-    throw new Error('A valid UPI payment link could not be generated.');
-  }
-  window.location.assign(url);
+  };
+  const query = Object.entries(params)
+    .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
+    .join('&');
+  return `upi://pay?${query}`;
 }

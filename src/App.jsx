@@ -13,7 +13,7 @@ import { buildMaintenanceWhatsAppMessage } from './maintenanceWhatsAppMessage.js
 import { buildPhaseMaintenanceOverview, getCurrentFinancialQuarter, isMaintenanceNotApplicable, isMovedInOwner } from './phaseMaintenanceOverview.js';
 import { downloadMaintenanceChartImage, downloadPendingOwnersImage } from './chartImageExport.js';
 import { downloadReceiptPdf, shareReceiptViaWhatsApp } from './receiptPdf.js';
-import { buildUpiPaymentUrl, openUpiPayment } from './upiPayment.js';
+import { buildUpiPaymentUrl } from './upiPayment.js';
 import { isGlobalLoading, runWithGlobalLoading, startGlobalLoading, stopGlobalLoading, subscribeGlobalLoading } from './globalLoading.js';
 import EvidenceUploader, { EvidenceCount } from './EvidenceUploader.jsx';
 import { formatAuditDateTime, sortByLatestActivity } from '../shared/audit.js';
@@ -2508,34 +2508,28 @@ function MyMaintenancePage({ payments, owner, loading, onEditPayment, onEvidence
 
   function payNow(payment) {
     if (payNowProcessingIds.has(payment.id)) return;
-    setPayNowFeedback('');
+    setPayNowFeedback('Opening your UPI app. If no app opens, install or select a supported UPI app and try again. Payment status will not change automatically.');
     setPayNowProcessingIds((current) => new Set(current).add(payment.id));
-    try {
-      const outstandingAmount = maintenanceBalance(payment);
-      const plotNumber = owner?.plotNumber || payment.plotNumber;
-      const phase = owner?.phase || payment.phaseNumber;
-      const url = buildUpiPaymentUrl({
-        outstandingAmount,
-        plotNumber,
-        phase,
-        quarter: payment.quarter,
-      });
-      setPayNowFeedback('Opening your UPI app. If no app opens, install or select a supported UPI app and try again. Payment status will not change automatically.');
-      openUpiPayment(url);
-    } catch (error) {
-      setPayNowFeedback(error instanceof Error ? error.message : 'The UPI payment link could not be opened.');
-    } finally {
-      window.setTimeout(() => setPayNowProcessingIds((current) => {
-        const next = new Set(current);
-        next.delete(payment.id);
-        return next;
-      }), 700);
-    }
+    window.setTimeout(() => setPayNowProcessingIds((current) => {
+      const next = new Set(current);
+      next.delete(payment.id);
+      return next;
+    }), 700);
   }
 
-  const renderPaymentActions = (payment) => (
+  const renderPaymentActions = (payment) => {
+    const outstandingAmount = maintenanceBalance(payment);
+    const paymentUrl = outstandingAmount > 0
+      ? buildUpiPaymentUrl({
+        outstandingAmount,
+        plotNumber: owner?.plotNumber || payment.plotNumber,
+        phase: owner?.phase || payment.phaseNumber,
+        quarter: payment.quarter,
+      })
+      : '';
+    return (
     <div className="payment-action-stack">
-      <button type="button" className="button payment-action-button pay-now-button" title="Open Google Pay or another UPI app" aria-label={`Pay outstanding maintenance for ${payment.quarter}`} disabled={payNowProcessingIds.has(payment.id) || maintenanceBalance(payment) <= 0} onClick={(event) => { event.stopPropagation(); payNow(payment); }}>{payNowProcessingIds.has(payment.id) ? <LoaderCircle size={16} className="payment-button-spin" /> : <WalletCards size={16} />}<span><strong>GPay</strong> Pay Now</span></button>
+      <a className="button payment-action-button pay-now-button" href={paymentUrl || undefined} aria-disabled={!paymentUrl} tabIndex={paymentUrl ? 0 : -1} title="Open Google Pay or another UPI app" aria-label={`Pay outstanding maintenance for ${payment.quarter}`} onClick={(event) => { event.stopPropagation(); if (!paymentUrl) { event.preventDefault(); return; } payNow(payment); }}>{payNowProcessingIds.has(payment.id) ? <LoaderCircle size={16} className="payment-button-spin" /> : <WalletCards size={16} />}<span><strong>GPay</strong> Pay Now</span></a>
       {['Pending', 'Rejected'].includes(payment.status)
         ? <EvidenceUploader
           moduleName={EVIDENCE_MODULES.MAINTENANCE}
@@ -2551,7 +2545,8 @@ function MyMaintenancePage({ payments, owner, loading, onEditPayment, onEvidence
         />
         : <span className="evidence-empty-inline">Evidence upload unavailable</span>}
     </div>
-  );
+    );
+  };
 
   return <>
     <PageHeading eyebrow="PERSONAL PAYMENTS" title={pageTitle} description="View only your own quarterly maintenance payment records." />
