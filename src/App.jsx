@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, ArrowDownLeft, ArrowUpRight, BadgeCheck, Bell, CalendarDays, Check,
   CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp,
-  Clock3, Download, FileSpreadsheet, FileText, Filter, Home, KeyRound, LayoutDashboard, LoaderCircle,
+  Clock3, Download, FileSpreadsheet, FileText, Filter, Home, Info, KeyRound, LayoutDashboard, LoaderCircle,
   LogOut, Menu, MessageCircle, MoreHorizontal, Pencil, Plus, Save, Search, Settings2, ShieldCheck,
   Paperclip, Trash2, UserRound, UsersRound, WalletCards, X,
 } from 'lucide-react';
@@ -2519,6 +2519,7 @@ function MyMaintenancePage({ payments, owner, loading, onEditPayment, onEvidence
 
   const renderPaymentActions = (payment) => {
     const outstandingAmount = maintenanceBalance(payment);
+    const canUploadPaymentEvidence = ['Pending', 'Rejected'].includes(payment.status);
     const paymentUrl = outstandingAmount > 0
       ? buildUpiPaymentUrl({
         outstandingAmount,
@@ -2529,8 +2530,12 @@ function MyMaintenancePage({ payments, owner, loading, onEditPayment, onEvidence
       : '';
     return (
     <div className="payment-action-stack">
+      {canUploadPaymentEvidence && <aside className="payment-evidence-reminder">
+        <Info size={16} aria-hidden="true" />
+        <p>After completing your maintenance payment through GPay, please attach your payment screenshot or transaction receipt using the <strong>Upload Evidence</strong> button below for verification.</p>
+      </aside>}
       <a className="button payment-action-button pay-now-button" href={paymentUrl || undefined} aria-disabled={!paymentUrl} tabIndex={paymentUrl ? 0 : -1} title="Open Google Pay or another UPI app" aria-label={`Pay outstanding maintenance for ${payment.quarter}`} onClick={(event) => { event.stopPropagation(); if (!paymentUrl) { event.preventDefault(); return; } payNow(payment); }}>{payNowProcessingIds.has(payment.id) ? <LoaderCircle size={16} className="payment-button-spin" /> : <WalletCards size={16} />}<span><strong>GPay</strong> Pay Now</span></a>
-      {['Pending', 'Rejected'].includes(payment.status)
+      {canUploadPaymentEvidence
         ? <EvidenceUploader
           moduleName={EVIDENCE_MODULES.MAINTENANCE}
           referenceId={payment.id}
